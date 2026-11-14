@@ -301,3 +301,64 @@ for (const choice of ['sandbox', 'dataset', 'archive']) {
     assert.equal(h.calls.length, calls);
   });
 }
+
+test('Restart supersedes a cursor seek whose response is still outstanding', async t => {
+  let finish;
+  const h = setup(t, {frame: path => path.endsWith('cursor=0') ? frame() : new Promise(resolve => {finish = resolve;})});
+  await settle();
+  h.element('#playback-range').value = '5000'; h.element('#playback-range').oninput();
+  h.element('#playback-restart').onclick();
+  finish(frame(10)); await settle();
+  await new Promise(resolve => setTimeout(resolve, 240)); await settle();
+  assert.equal(h.control.getPlayback().before_first, true);
+  assert.equal(h.views.at(-1).playback.events_consumed, 0);
+  assert.equal(h.element('#playback-toggle').disabled, false);
+});
+
+test('partial cursor at the final timestamp can Play the remaining simultaneous events', async t => {
+  const h = setup(t, {frame: path => {
+    const query = new URL(path, 'http://localhost').searchParams;
+    return frame(query.has('cursor') ? Number(query.get('cursor')) : 20);
+  }});
+  await settle();
+  h.element('#playback-range').value = '5000'; h.element('#playback-range').oninput(); await settle();
+  assert.equal(h.control.getPlayback().events_consumed, 10);
+  assert.equal(h.control.getPlayback().status, 'paused');
+  assert.equal(h.element('#playback-toggle').disabled, false);
+  h.element('#playback-toggle').onclick();
+  await new Promise(resolve => setTimeout(resolve, 240)); await settle();
+  assert.equal(h.views.at(-1).playback.events_consumed, 20);
+  assert.ok(!h.calls.at(-1).path.endsWith('cursor=0'));
+});
+
+for (const atFinalTimestamp of [false, true]) {
+  test(`paused speed and sandbox controls preserve an exact ${atFinalTimestamp ? 'final' : 'intermediate'} timestamp cursor`, async t => {
+    const cursorTime = atFinalTimestamp ? manifest.end_utc : '2026-01-01T12:00:00Z';
+    const h = setup(t, {frame: path => {
+      const query = new URL(path, 'http://localhost').searchParams;
+      const count = query.has('cursor') ? Number(query.get('cursor')) : atFinalTimestamp ? 20 : 12;
+      return {...frame(count), as_of_utc: count ? cursorTime : manifest.start_utc};
+    }});
+    await settle();
+    h.element('#playback-range').value = '5000'; h.element('#playback-range').oninput(); await settle();
+    assert.equal(h.control.getPlayback().events_consumed, 10);
+    const requestsAtCursor = h.calls.length;
+    for (const speed of ['60', 'tour']) {
+      h.element('#playback-speed').value = speed; h.element('#playback-speed').onchange();
+      await new Promise(resolve => setTimeout(resolve, 220)); await settle();
+      assert.equal(h.control.getPlayback().playing, false);
+      assert.equal(h.control.getPlayback().events_consumed, 10);
+      assert.equal(h.control.getPlayback().journal_total, 10);
+      assert.equal(h.calls.length, requestsAtCursor);
+    }
+    h.element('#sandbox-mode').onclick(); h.element('#revisit-dataset').onclick();
+    await new Promise(resolve => setTimeout(resolve, 220)); await settle();
+    assert.equal(h.control.getPlayback().events_consumed, 10);
+    assert.equal(h.element('#playback-status').textContent, 'Paused');
+    assert.equal(h.calls.length, requestsAtCursor);
+    h.element('#playback-toggle').onclick();
+    await new Promise(resolve => setTimeout(resolve, 220)); await settle();
+    assert.equal(h.control.getPlayback().events_consumed, atFinalTimestamp ? 20 : 12);
+    assert.ok(h.calls.at(-1).path.includes('/frame?at='));
+  });
+}

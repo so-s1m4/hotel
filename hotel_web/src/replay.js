@@ -45,7 +45,7 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
   let manifest = null, clock = null, loader = null, lastFrame = null, frameError = false;
   let manifestLoading = false, manifestError = false, opening = false, destroyed = false;
   let viewIntent = 0, preparing = false;
-  let cursorSeek = null, syncingClock = false;
+  let cursorSeek = null, syncingClock = false, partialFinalCursor = false, pausedCursorTime = null;
   const datasetName = value => [...select.options].find(option => option.value === value)?.textContent || value;
   const running = job => ['queued', 'running', 'finalizing'].includes(job?.status);
   const ready = job => ['completed', 'degraded'].includes(job?.status) && job.complete;
@@ -77,7 +77,7 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
   }
   function stopPlayback() {
     clock?.destroy(); loader?.destroy(); clock = null; loader = null;
-    cursorSeek = null; syncingClock = false;
+    cursorSeek = null; syncingClock = false; partialFinalCursor = false; pausedCursorTime = null;
     manifest = null; lastFrame = null; frameError = false; manifestLoading = false; manifestError = false;
   }
   function zeroProgress() {
@@ -89,6 +89,9 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
   }
   function playbackState(tick = clock?.state()) {
     const caughtUp = lastFrame?.events_consumed === manifest?.total_events;
+    // A cursor can stop inside a group sharing the final timestamp.
+    const partialFinal = partialFinalCursor && tick?.ended && !caughtUp && !cursorSeek;
+    if (partialFinal) tick = {...tick, ended: false};
     return {...tick, status: frameError ? 'unavailable' : tick?.playing ? 'playing' : tick?.ended ? caughtUp ? 'finished' : 'loading' : 'paused',
       historical: true, events_consumed: lastFrame?.events_consumed || 0,
       total_events: manifest?.total_events || 0, journal_total: lastFrame?.journal_total || 0,
@@ -109,18 +112,23 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
     $('#playback-date').textContent = dateFormat.format(date);
     $('#playback-phase').textContent = tick.phase === 'reservations' ? 'Early reservations' : 'Hotel operations';
     if (!cursorSeek) range.value = String(Math.round((lastFrame?.events_consumed || 0) / manifest.total_events * 10000));
-    play.textContent = tick.playing ? 'Ⅱ Pause' : tick.ended ? playback.status === 'finished' ? '↻ Play again' : 'Finishing…' : '▶ Play';
+    play.textContent = tick.playing ? 'Ⅱ Pause' : playback.ended ? playback.status === 'finished' ? '↻ Play again' : 'Finishing…' : '▶ Play';
     play.setAttribute('aria-pressed', String(tick.playing));
-    $('#playback-status').textContent = frameError ? 'Could not load this moment' : tick.playing ? 'Playing' : tick.ended ? playback.status === 'finished' ? 'Complete' : 'Finishing…' : 'Paused';
+    $('#playback-status').textContent = frameError ? 'Could not load this moment' : tick.playing ? 'Playing' : playback.ended ? playback.status === 'finished' ? 'Complete' : 'Finishing…' : 'Paused';
     if (viewing) onClock(playback);
   }
   function requestFrame(tick, {invalidate = false, immediate = false} = {}) {
     if (!loader || frameError) return;
+    partialFinalCursor = false; pausedCursorTime = null;
     const query = tick.before_first ? 'cursor=0' : `at=${encodeURIComponent(tick.at_utc)}`;
     loader.request({key: query}, {invalidate, immediate});
   }
   function handleTick(tick) {
     if (syncingClock || cursorSeek) {updateClock(tick); return;}
+    // Changing a paused control must not consume the remaining events that
+    // share the exact cursor's timestamp. Resume releases this cursor hold.
+    if (!tick.playing && ['speed', 'pause'].includes(tick.reason)
+      && lastFrame && tick.time_ms === pausedCursorTime) {updateClock(tick); return;}
     const reset = ['seek', 'restart'].includes(tick.reason) || (tick.before_first && lastFrame?.events_consumed > 0);
     if (reset) {
       // Clear future guests, approvals and occupancy while a past seek loads.
@@ -135,7 +143,7 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
   }
   function refreshButtons() {
     const loading = opening || manifestLoading || Boolean(cursorSeek);
-    const finishing = clock?.state().ended && lastFrame?.events_consumed !== manifest?.total_events;
+    const finishing = playbackState().status === 'loading';
     play.disabled = !clock || manifestLoading || opening || Boolean(cursorSeek) || frameError || finishing;
     restart.disabled = !clock;
     range.disabled = !clock;
@@ -174,12 +182,15 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
           const seek = cursorSeek;
           if (seek && frame.events_consumed !== seek.cursor) return;
           lastFrame = frame; frameError = false;
+          partialFinalCursor = Boolean(seek && seek.cursor < manifest.total_events && frame.as_of_utc
+            && Date.parse(frame.as_of_utc) === Date.parse(manifest.end_utc));
           if (seek) {
             syncingClock = true;
             try {
               const at = seek.cursor === 0 ? manifest.start_utc : frame.as_of_utc;
               if (!Number.isFinite(Date.parse(at))) throw new Error('This event has no valid playback time.');
               clock.seek(at, {before: seek.cursor === 0});
+              pausedCursorTime = clock.state().time_ms;
             } catch (error) {
               cursorSeek = null; frameError = true; toast(error.message, true); refreshButtons(); return;
             } finally { syncingClock = false; }
@@ -303,10 +314,10 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
     if (!clock) return;
     viewIntent++;
     viewing = true;
-    if (clock.state().playing) clock.pause(); else clock.play();
+    if (clock.state().playing) clock.pause(); else clock.play({restartAtEnd: !lastFrame || lastFrame.events_consumed === manifest?.total_events});
     refreshButtons();
   };
-  restart.onclick = () => {viewIntent++; frameError = false; clock?.restart(); refreshButtons();};
+  restart.onclick = () => {viewIntent++; cursorSeek = null; partialFinalCursor = false; frameError = false; clock?.restart(); refreshButtons();};
   speed.onchange = () => {
     if (!clock || !manifest) return;
     if (speed.value === 'tour') clock.setTour(); else clock.setSpeed(Number(speed.value));
@@ -316,6 +327,7 @@ export function createReplayControls({api, escape, toast, onView, onDemo, onJour
     viewIntent++;
     frameError = false;
     const cursor = Math.round(Number(range.value) / 10000 * manifest.total_events);
+    pausedCursorTime = null;
     cursorSeek = {cursor};
     clock.pause();
     lastFrame = null;

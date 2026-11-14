@@ -9,6 +9,7 @@ import { createDatasetImport } from './import.js';
 import { iconSvg, intentIcon } from './icons.js';
 import {requestRows, requestLabel, messageForProposal, hasQueuedAccessTask} from './request-links.js';
 import {setStableContent} from './stable-content.js';
+import {isPendingProposal, isActionableProposal, roomBubbles} from './room-bubbles.js';
 
 const icons = {
   grid:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
@@ -46,6 +47,7 @@ const scenarios = [
 let liveState=null, replayControls=null, journalView=null;
 let phoneTab='overview', hoverRoom=null;
 let state=null, selectedRoom='R208', pinnedRoom=null, selectedProposal=null, busy=false, scene=null, pendingRequest=null, tourRunning=false;
+let composeRoom=null, pendingComposeRoom=null;
 
 document.querySelector('#app').innerHTML=`
   <div class="frame">
@@ -53,16 +55,16 @@ document.querySelector('#app').innerHTML=`
       <div class="brand-row"><a class="brand" href="#overview"><span class="brand-logo">P</span><span class="brand-name">PLATO</span></a><button class="icon-button side-toggle" id="side-toggle" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M15 10l-2 2 2 2"/></svg></button></div>
       <nav class="side-nav">
         <span class="side-label">Daily operation<i></i></span>
-        <a href="#hotel" class="active">${icon('cube')}<span class=\"side-text">Hotel</span></a>
-        <a href="#approvals" data-phone="requests">${icon('chat')}<span class=\"side-text">Guests</span><span class="side-count" id="side-guests">0</span></a>
-        <a href="#approvals" data-phone="overview">${icon('bell')}<span class=\"side-text">Approvals</span><span class="side-count alert" id="side-pending" hidden>0</span></a>
-        <a href="#journal-panel" id="open-log">${icon('layers')}<span class=\"side-text">Action log</span></a>
+        <a href="#hotel" class="active" aria-label="Hotel">${icon('cube')}<span class=\"side-text">Hotel</span></a>
+        <a href="#approvals" data-phone="requests" aria-label="Guests">${icon('chat')}<span class=\"side-text">Guests</span><span class="side-count" id="side-guests">0</span></a>
+        <a href="#approvals" data-phone="overview" aria-label="Approvals">${icon('bell')}<span class=\"side-text">Approvals</span><span class="side-count alert" id="side-pending" hidden>0</span></a>
+        <a href="#journal-panel" id="open-log" aria-label="Action log">${icon('layers')}<span class=\"side-text">Action log</span></a>
       </nav>
       <section class="side-card timeline-card" aria-label="Timeline"><button class="side-card-head" id="timeline-toggle" aria-expanded="true" aria-controls="sidebar-timeline"><span>Timeline</span><span class="side-card-hint" id="timeline-hint"></span><svg class="chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div id="sidebar-timeline" class="sidebar-timeline"></div></section>
       <span id="clock" hidden></span><button id="presentation" hidden aria-hidden="true" tabindex="-1"></button>
     </aside>
     <div class="page">
-    <header class="page-head"><div class="head-left"><span class="title-tile">${iconSvg('building',22,'#fff',1.7)}</span><div><div class="head-title"><h1>Hotel <span class="ai-text">PLATO‑40</span></h1><span class="demo-chip">Demo</span></div><p class="page-sub" id="page-sub">Loading the hotel…</p></div></div><div class="head-right"><div class="occ-meter" id="occ-meter" title="Occupancy"><div><span>Occupancy</span><strong id="occ-value">—</strong></div><i><b id="occ-bar"></b></i></div><button class="button primary head-try" id="head-try">${iconSvg('spark',16)}Try a request</button></div></header>
+    <header class="page-head"><div class="head-left"><div><div class="head-title"><h1>Hotel <span class="ai-text">PLATO‑40</span></h1><span class="demo-chip">Demo</span></div><p class="page-sub" id="page-sub">Loading the hotel…</p></div></div><div class="head-right"><button type="button" class="occ-meter" id="occ-meter" title="Occupancy" aria-label="Occupancy: show all rooms"><span class="occ-copy"><span>Occupancy</span><strong id="occ-value">—</strong></span><i aria-hidden="true"><b id="occ-bar"></b></i></button><button class="button primary head-try" id="head-try">${iconSvg('spark',16)}Try a request</button></div></header>
     <main id="overview">
 
       <section class="workspace">
@@ -75,7 +77,7 @@ document.querySelector('#app').innerHTML=`
         <div class="metric"><div><span class="metric-label">Autonomous</span><strong id="metric-autonomous">0</strong></div></div>
         <div class="metric"><div><span class="metric-label">Needs approval</span><strong id="metric-pending">0</strong></div><span class="mini-label" id="approval-label">All clear</span></div>
       </section>
-            <div class="scene-room"><button type="button" class="room-reopen" id="room-reopen" aria-label="Show room card"><span id="room-reopen-label">Room</span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button><div class="room-overview"><button type="button" class="room-hide" id="room-hide" title="Hide room card" aria-label="Hide room card"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" class="pin-toggle" id="pin-toggle" title="Pin room" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7"/></svg></button><div class="room-detail" id="room-detail"></div><div class="room-actions"><button type="button" class="room-pill" data-panel="compose" aria-expanded="false">${iconSvg('chat',14)}Message as guest</button><button type="button" class="room-pill" data-panel="rooms" aria-expanded="false">${iconSvg('grid',14)}All rooms</button></div><div class="room-panel guest-compose" id="panel-compose" hidden><div id="compose-slot"></div></div><div class="room-panel room-directory" id="panel-rooms" hidden><div class="room-grid" id="room-grid" aria-label="Select a room"></div></div></div></div>
+            <div class="scene-room"><button type="button" class="room-reopen" id="room-reopen" aria-label="Show room card"><span id="room-reopen-label">Room</span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button><div class="room-overview"><button type="button" class="room-hide" id="room-hide" title="Hide room card" aria-label="Hide room card"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><button type="button" class="pin-toggle" id="pin-toggle" title="Pin room" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7"/></svg></button><div class="room-detail" id="room-detail"></div><div class="room-actions"><button type="button" class="room-pill" data-panel="compose" aria-expanded="false">${iconSvg('chat',14)}Message as guest</button><button type="button" class="room-pill" data-panel="rooms" aria-expanded="false">${iconSvg('grid',14)}All rooms</button></div><div class="room-panel guest-compose" id="panel-compose" hidden><div id="compose-readonly" hidden><p id="compose-readonly-note"></p><button type="button" class="button ghost" id="compose-sandbox">Open interactive sandbox</button></div><div id="compose-slot"></div></div><div class="room-panel room-directory" id="panel-rooms" hidden><div class="room-grid" id="room-grid" aria-label="Select a room"></div></div></div></div>
             <div class="property-footer scene-legend"><div class="legend"><span><i class="occupied"></i>Occupied</span><span><i class="ready"></i>Ready</span><span><i class="cleaning"></i>Cleaning</span><span><i class="attention"></i>Attention</span><span><i class="unknown"></i>Unknown</span></div></div>
           </div>
         </section>
@@ -101,8 +103,55 @@ $('#open-log').onclick=e=>{e.preventDefault();$('#journal-panel').open=true;$('#
 $('#pin-toggle').onclick=()=>{if(pinnedRoom)unpinRoom();else selectRoom(selectedRoom);};
 $('#compose-slot').append($('#message-form'),$('.quick-scenarios'));
 function openRoomPanel(name,force){document.querySelectorAll('[data-panel]').forEach(b=>{const panel=$('#panel-'+b.dataset.panel);const open=b.dataset.panel===name?(force??panel.hidden):false;panel.hidden=!open;b.setAttribute('aria-expanded',String(open));b.classList.toggle('active',open);});}
-document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>openRoomPanel(b.dataset.panel));
-(()=>{const t=document.querySelector('#side-toggle');const set=c=>{document.body.classList.toggle('side-collapsed',c);t.setAttribute('aria-expanded',String(!c));t.title=c?'Expand sidebar':'Collapse sidebar';t.setAttribute('aria-label',t.title);try{localStorage.setItem('plato-side',c?'1':'0');}catch{}window.dispatchEvent(new Event('resize'));};let saved=false;try{saved=localStorage.getItem('plato-side')==='1'&&innerWidth>1000;}catch{}set(saved);t.onclick=()=>set(!document.body.classList.contains('side-collapsed'));})();
+function bindComposerRoom(id) {
+  if(!roomById(id)||!$('#room-select').querySelector(`option[value="${id}"]`))return false;
+  composeRoom=id;$('#room-select').value=id;return true;
+}
+function renderGuestComposer() {
+  const historical=state?.source==='historical_dataset';
+  $('#message-form').hidden=historical;$('.quick-scenarios').hidden=historical;
+  $('#compose-readonly').hidden=!historical;
+  const room=roomById(composeRoom||selectedRoom);
+  $('#compose-readonly-note').textContent=`Replay guest messages are read-only. Open the interactive sandbox to write as Room ${room?.number||(composeRoom||selectedRoom||'').replace(/^R/,'')}.`;
+}
+function openGuestComposer(id=selectedRoom) {
+  if(!bindComposerRoom(id)){toast('This room is not available in the current view.',true);return;}
+  renderGuestComposer();openRoomPanel('compose',true);
+  if(state?.source!=='historical_dataset')$('#message-input').focus();
+}
+function openComposerSandbox() {
+  pendingComposeRoom=composeRoom||selectedRoom;
+  $('#sandbox-mode').click();
+}
+function resumeGuestComposer() {
+  if(!pendingComposeRoom||state?.source==='historical_dataset')return;
+  const room=pendingComposeRoom;pendingComposeRoom=null;openGuestComposer(room);
+}
+document.querySelectorAll('[data-panel]').forEach(b=>b.onclick=()=>{
+  if(b.dataset.panel==='compose'&&$('#panel-compose').hidden)openGuestComposer();
+  else openRoomPanel(b.dataset.panel);
+});
+$('#compose-sandbox').onclick=openComposerSandbox;
+(()=>{
+  const toggle=$('#side-toggle'),desktop=window.matchMedia('(min-width: 1001px)');
+  let collapsed=false;
+  try{collapsed=localStorage.getItem('plato-side')==='1';}catch{}
+  const renderSidebar=()=>{
+    const active=desktop.matches&&collapsed;
+    document.body.classList.toggle('side-collapsed',active);
+    toggle.setAttribute('aria-expanded',String(!active));
+    toggle.title=active?'Expand sidebar':'Collapse sidebar';
+    toggle.setAttribute('aria-label',toggle.title);
+    window.dispatchEvent(new Event('resize'));
+  };
+  toggle.onclick=()=>{
+    collapsed=!collapsed;
+    try{localStorage.setItem('plato-side',collapsed?'1':'0');}catch{}
+    renderSidebar();
+  };
+  desktop.addEventListener('change',renderSidebar);
+  renderSidebar();
+})();
 (()=>{const card=document.querySelector('.timeline-card'),btn=$('#timeline-toggle');const set=c=>{card.classList.toggle('collapsed',c);btn.setAttribute('aria-expanded',String(!c));try{localStorage.setItem('plato-timeline',c?'1':'0');}catch{}};let saved=false;try{saved=localStorage.getItem('plato-timeline')==='1';}catch{}set(saved);btn.onclick=()=>set(!card.classList.contains('collapsed'));
   setInterval(()=>{const t=$('#playback-clock')?.textContent||'',st=$('#playback-status')?.textContent||'';$('#timeline-hint').textContent=card.classList.contains('collapsed')&&t&&!t.startsWith('—')?`${t} · ${st}`:'';},500);})();
 document.querySelectorAll('[data-phone]').forEach(a=>a.addEventListener('click',()=>setPhoneTab(a.dataset.phone)));
@@ -126,13 +175,13 @@ function roomById(id) {return state?.rooms.find(r=>r.id===id);}
 // Hover shows a room (and keeps it shown over halls); click pins it; the pin unpins.
 function showRoom(id) {
   if(!roomById(id)||id===selectedRoom)return;
-  selectedRoom=id;if($('#room-select').querySelector(`option[value="${id}"]`))$('#room-select').value=id;
+  selectedRoom=id;if($('#panel-compose').hidden)bindComposerRoom(id);
   renderRoom();document.querySelectorAll('.room-cell').forEach(b=>b.classList.toggle('shown',b.dataset.room===id));
 }
 function unpinRoom(){pinnedRoom=null;scene?.setPinned?.(null);renderRoom();document.querySelectorAll('.room-cell').forEach(b=>b.classList.remove('selected'));}
 function selectRoom(id) {
   if(!roomById(id))return;
-  selectedRoom=id;pinnedRoom=id;if($('#room-select').querySelector(`option[value="${id}"]`))$('#room-select').value=id;
+  selectedRoom=id;pinnedRoom=id;bindComposerRoom(id);renderGuestComposer();
   scene?.setPinned?.(id);scene?.focusRoom(id);markCamera(null);renderRoom();
   if(state) {const proposal=[...state.proposals].reverse().find(p=>p.room_id===id);if(proposal){selectedProposal=proposal.id;renderPhone();}}
   document.querySelectorAll('.room-cell').forEach(b=>b.classList.toggle('selected',b.dataset.room===id));
@@ -143,8 +192,9 @@ function renderRoom() {
   const pinned=pinnedRoom===room.id; $('.scene-room')?.classList.toggle('is-pinned',pinned); const pt=$('#pin-toggle'); if(pt){pt.classList.toggle('on',pinned);pt.title=pinned?'Unpin room':'Pin room';pt.setAttribute('aria-pressed',String(pinned));}
   const displayStatus=room.active_request_count?'attention':room.status;
   $('#room-detail').innerHTML=`<div class="room-number"><span>ROOM</span><strong>${escape(room.number||room.id.slice(1))}</strong></div><div class="room-description"><strong>${escape(room.guest_name || (room.occupancy==='occupied'?'Occupied':room.occupancy==='vacant'?'Vacant':'Occupancy unknown'))}</strong><span><i class="status-dot ${escape(displayStatus)}"></i>${escape(room.active_request_count?`${room.active_request_count} request(s) need attention`:(names[room.status]||room.status))}</span></div><div class="room-temperature">${icon('sun')}<strong>${Number.isFinite(room.temperature_c)?room.temperature_c.toFixed(1)+'°':'—'}</strong><span>${state.source==='historical_dataset'?'':''}</span></div><button class="icon-button" id="message-this-room" title="Write to this room">${icon('chat')}</button>`;
-  $('#message-this-room').title=state.source==='historical_dataset'?'View guest messages':'Write a guest message';
-  $('#message-this-room').onclick=()=>{if(state.source==='historical_dataset'){setPhoneTab('requests');return;}openRoomPanel('compose',true);$('#message-input').focus();};
+  $('#message-this-room').title='Message as this guest';
+  $('#message-this-room').setAttribute('aria-label',`Message as guest in Room ${room.number||room.id.slice(1)}`);
+  $('#message-this-room').onclick=()=>openGuestComposer();
 }
 function renderMessages() {
   $('#message-count').textContent=state.stats?.guests??state.messages.length;
@@ -155,9 +205,8 @@ function renderMessages() {
   }).join('');
   $('#messages').scrollTop=$('#messages').scrollHeight;
 }
-const PENDING=['pending','pending_approval','pending_human_approval','awaiting_approval','awaiting_consent','needs_review','pending_guest_consent'];
-const isPending=p=>PENDING.includes(p.status);
-const isActionable=p=>!p.historical&&isPending(p);
+const isPending=isPendingProposal;
+const isActionable=isActionableProposal;
 function statusChip(p,m){if(!p)return `<span class="req-chip">${escape(requestLabel(m))}</span>`;if(isPending(p))return `<span class="req-chip wait">${p.historical?'Recorded pending':p.status==='pending_guest_consent'?'Guest consent':'Needs you'}</span>`;if(p.status.startsWith('approved'))return '<span class="req-chip ok">Approved</span>';if(['rejected','declined'].includes(p.status))return '<span class="req-chip no">Declined</span>';return `<span class="req-chip">${escape(p.status.replaceAll('_',' '))}</span>`;}
 function setPhoneTab(tab){phoneTab=tab;[['overview','#phone-overview'],['requests','#phone-requests'],['team','#phone-team']].forEach(([t,sel])=>$(sel)?.classList.toggle('selected',t===tab));$('#phone-title').textContent={overview:'Today',requests:'Requests',team:'Team'}[tab];renderPhone();}
 function renderPhoneRequests(){
@@ -174,17 +223,9 @@ const EMOJI={water_issue:'💧',temperature_cold:'🥶',temperature_hot:'🥵',a
 const intentOf=intents=>(intents||[]).map(i=>typeof i==='string'?i:i?.intent).find(i=>EMOJI[i])||'unknown';
 const tile=(intent,small=false)=>{const t=intentIcon(intent);return `<span class="req-icon emoji${small?' small':''}" style="background:${t.bg}" aria-hidden="true">${EMOJI[intent]||EMOJI.unknown}</span>`;};
 const emojiFor=intents=>{const list=(intents||[]).map(i=>typeof i==='string'?i:i?.intent);return EMOJI[list.find(i=>EMOJI[i])]||'💬';};
-function latestMessage(room){return [...(state.messages||[])].reverse().find(m=>m.room_id===room);}
 function updateBubbles(){
   if(!scene?.setBubbles)return;
-  const list=[];
-  for(const room of state.rooms){
-    const p=[...state.proposals].reverse().find(x=>x.room_id===room.id&&isActionable(x));
-    if(!p&&!room.active_request_count)continue;
-    const m=latestMessage(room.id);
-    list.push({room:room.id,intent:p?.intent&&EMOJI[p.intent]?p.intent:intentOf(m?.intents),pending:Boolean(p)});
-  }
-  scene.setBubbles(list);
+  scene.setBubbles(roomBubbles(state));
 }
 function greeting(){const h=Number(new Intl.DateTimeFormat('en-GB',{hour:'2-digit',hour12:false,timeZone:'Europe/Vienna'}).format(new Date(state.playback?.at_utc||Date.now())));return h<5?'Good night':h<12?'Good morning':h<18?'Good afternoon':'Good evening';}
 function phoneCard(p,m){
@@ -272,10 +313,10 @@ function render() {
   renderRoom();renderMessages();renderPhone();renderActivity();scene?.update(state.rooms,pinnedRoom,{timeMs:Date.parse(state.property?.as_of_utc)});
   scene?.showPeople(true);
   scene?.setStaff?.(state.people);
-  scene?.setPlayback({timeMs:Date.parse(state.playback?.at_utc||state.property?.as_of_utc),playing:state.source==='historical_dataset'?Boolean(state.playback?.playing):true,speed:state.playback?.speed||1,historical:state.source==='historical_dataset'});
+  scene?.setPlayback({timeMs:Date.parse(state.playback?.at_utc||state.property?.as_of_utc),playing:state.source==='historical_dataset'?Boolean(state.playback?.playing):true,speed:state.playback?.speed||1,historical:state.source==='historical_dataset',ended:Boolean(state.playback?.ended)});
   updateClock();
   $('.demo-chip').textContent=state.source==='historical_dataset'?'Replay':'Live';
-  $('.composer').hidden=state.source==='historical_dataset';$('.quick-scenarios').hidden=state.source==='historical_dataset';
+  renderGuestComposer();resumeGuestComposer();
   $('#inbox').classList.toggle('history-mode',state.source==='historical_dataset');
   $('#walkthrough').disabled=state.source==='historical_dataset'||busy;
 
@@ -284,7 +325,8 @@ function setBusy(value) {busy=value;$('#send-message').disabled=value;$('#send-m
 async function sendMessage() {
   if(busy||state?.source==='historical_dataset')return;
   const text=$('#message-input').value.trim();if(!text){$('#message-input').focus();return;}
-  const payload={text,room_id:$('#room-select').value,language:$('#language').value};
+  const roomId=$('#room-select').value;if(!roomById(roomId)){toast('Select an available guest room before sending.',true);return;}
+  const payload={text,room_id:roomId,language:$('#language').value};
   const fingerprint=JSON.stringify(payload);
   if(!pendingRequest||pendingRequest.fingerprint!==fingerprint)pendingRequest={fingerprint,id:crypto.randomUUID()};
   payload.request_id=pendingRequest.id;setBusy(true);
@@ -308,10 +350,10 @@ async function decide(proposal, decision, consentOverride) {
   catch(error){toast(error.message,true);}
   finally{approvalBusy=false;buttons.forEach(({button,disabled})=>{if(button.isConnected)button.disabled=disabled;});}
 }
-function chooseScenario(id, run=false) {const s=scenarios.find(x=>x.id===id);if(!s||busy||state?.source==='historical_dataset')return;$('#room-select').value=s.room;if(!pinnedRoom)showRoom(s.room);$('#message-input').value=s.text;$('#language').value=s.language;if(run){$('#tour-dialog').close();tourRunning=true;scene?.tour(true);sendMessage();}else{$('#message-input').focus();toast(`${s.tag} scenario ready. Send it to try the live API.`);}}
+function chooseScenario(id, run=false) {const s=scenarios.find(x=>x.id===id);if(!s||busy||state?.source==='historical_dataset')return;if(!bindComposerRoom(s.room)){toast('This scenario room is not available in the current view.',true);return;}if(!pinnedRoom)showRoom(s.room);$('#message-input').value=s.text;$('#language').value=s.language;if(run){$('#tour-dialog').close();tourRunning=true;scene?.tour(true);sendMessage();}else{openGuestComposer(s.room);toast(`${s.tag} scenario ready. Send it to try the live API.`);}}
 $('#message-form').onsubmit=e=>{e.preventDefault();sendMessage();};
 $('#message-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();sendMessage();}});
-$('#room-select').onchange=e=>{if(!pinnedRoom)showRoom(e.target.value);};
+$('#room-select').onchange=e=>{bindComposerRoom(e.target.value);if(!pinnedRoom)showRoom(e.target.value);};
 document.querySelectorAll('[data-scenario]').forEach(b=>b.onclick=()=>chooseScenario(b.dataset.scenario));
 document.querySelectorAll('[data-run-scenario]').forEach(b=>b.onclick=()=>chooseScenario(b.dataset.runScenario,true));
 function markCamera(value){
@@ -334,8 +376,9 @@ journalView=createJournal({api,escape,formatTime,toast});
 replayControls=createReplayControls({api,escape,toast,
   onDemo(){if(liveState){state=liveState;selectedProposal=null;render();}else loadState();},
   onJournal(id,total,playback){journalView.update(id,total,playback);},
-  onClock(playback){if(state?.source!=='historical_dataset')return;state.playback=playback;updateClock(playback.at_utc);scene?.setPlayback({timeMs:Date.parse(playback.at_utc),playing:playback.playing,speed:playback.speed,historical:true,reason:playback.reason});},
+  onClock(playback){if(state?.source!=='historical_dataset')return;state.playback=playback;updateClock(playback.at_utc);scene?.setPlayback({timeMs:Date.parse(playback.at_utc),playing:playback.playing,speed:playback.speed,historical:true,reason:playback.reason,ended:Boolean(playback.ended)});},
   onView(result){
+    pendingComposeRoom=null;
     const snapshot=result.snapshot,job=result.job;
     const proposals=(snapshot.pending_approvals||[]).map(({decision:d,audit})=>({
       id:d.event_id,request_ids:d.guest_request_ids||[],room_id:d.affected_assets.find(a=>a.startsWith('R'))||d.affected_assets[0]||'Hotel',
@@ -353,5 +396,6 @@ replayControls=createReplayControls({api,escape,toast,
     if(result.playback?.playing)scene?.showIncident?.(snapshot.decisions||[]);
   }
 });
+$('#playback-restart').innerHTML=icon('rotate');
 createDatasetImport({host:replayControls.importHost,captureViewIntent:()=>replayControls.viewIntent(),onImported:(dataset,intent)=>replayControls.addDataset(dataset,{viewIntent:intent}),toast});
 loadState();

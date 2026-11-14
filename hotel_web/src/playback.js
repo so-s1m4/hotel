@@ -88,9 +88,9 @@ export function createPlaybackClock({start, end, speed = 86400, operationalStart
   }
   return {
     state,
-    play() {
+    play({restartAtEnd = true} = {}) {
       if (destroyed || playing) return state();
-      if (!beforeFirst && current >= last) {current = first; beforeFirst = true;}
+      if (restartAtEnd && !beforeFirst && current >= last) {current = first; beforeFirst = true;}
       playing = true;
       anchor = now();
       emit('play');

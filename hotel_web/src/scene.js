@@ -1,4 +1,11 @@
-import {arrivalProgress} from './arrival-progress.js';
+import {placeCamera, visibleInScene, pickVisiblePerson} from './scene-interaction.js';
+import {boxCorners, fitCameraDistance} from './camera-fit.js';
+import {observedGuestTransition, journeyApplies, guestJourneyRoute, createGuestJourney, sampleGuestJourney} from './guest-journey.js';
+import {buildHair} from './character-hair.js';
+import {openHairForGlasses, createGlasses, HEADWEAR} from './glasses.js';
+import {staffPlacement, staffWorldPlacement} from './staff-motion.js';
+import {createSceneClock} from './scene-clock.js';
+import {guestArrivalRoute, arrivalWaitingYaw, residentPlacement, ROOM_ARRIVAL_POINTS, WALKWAY_EDGE, WALKWAY_WIDTH, ENTRANCE_WALKWAY} from './guest-motion.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -10,7 +17,6 @@ const WING_COLORS = [0xf3cfdc, 0xf5e2b8, 0xdcd2f5, 0xcadff3];
 const BLANKETS = [0xff8fb1, 0xffc65c, 0x9fd0ff, 0x7cb8ff, 0xc39bff, 0xff9f6e];
 const ROOM_WIDTH = 3.2, ROOM_DEPTH = 3.6, FLOOR_Y = .27;
 const WALL_HEIGHT = .9, WALL_THICKNESS = .2, WALL_CENTER_Y = FLOOR_Y + WALL_HEIGHT / 2;
-const DAY_MS = 86400000;
 
 export function createHotelScene(container, onSelect, onHover = () => {}, onUnpin = () => {}) {
   const scene = new THREE.Scene();
@@ -25,9 +31,12 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   renderer.toneMappingExposure = .95;
   // Soft studio reflections give every surface gentle, professional shading.
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), .04).texture; scene.environmentIntensity = .55;
+  const environmentRoom = new RoomEnvironment();
+  const environmentTarget = pmrem.fromScene(environmentRoom, .04);
+  environmentRoom.dispose(); pmrem.dispose();
+  scene.environment = environmentTarget.texture; scene.environmentIntensity = .55;
   container.appendChild(renderer.domElement);
-  renderer.domElement.setAttribute('aria-label', 'Single-level illustrative layout of PLATO 40: all 40 rooms, reception and housekeeping. Original room numbers are preserved; this is not a measured floor plan. Drag to rotate, right-drag to pan, scroll to zoom, or select a room. Figures illustrate known occupied rooms; their positions and activities are not measured.');
+  renderer.domElement.setAttribute('aria-label', 'Single-level illustrative layout of PLATO 40: all 40 rooms, reception and housekeeping. Original room numbers are preserved; this is not a measured floor plan. Drag to rotate, right-drag to pan, scroll to zoom, or select a room. Figures illustrate known occupancy and observed arrivals or departures; their positions and activities are not measured.');
   const camera = new THREE.PerspectiveCamera(37, 1, .1, 320);
   camera.position.set(22, 48, 55);
   const controls = new OrbitControls(camera, renderer.domElement);
@@ -132,7 +141,8 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   // Courtyard hotel: one square plinth, an entrance path to reception in the south-west corner.
   box(landscape, 28, .3, 35, chalk, 0, -.17, 3.4);
   box(landscape, 28.7, .12, 35.7, plaster, 0, -.34, 3.4);
-  box(landscape, 3, .035, 3.6, material(0xe4e1db), -6, .005, 22.6);
+  const entry = ENTRANCE_WALKWAY;
+  box(landscape, entry.width, entry.height, entry.depth, material(0xe4e1db), entry.x, entry.y, entry.z);
   bakeArchitecture(landscape);
 
   const building = new THREE.Group(); scene.add(building);
@@ -153,22 +163,7 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   const HEAD_R = .26;
   const pick = (seed, salt, n) => (((seed + 7) * 2654435761 ^ salt * 40503) >>> 0) % n;
   function hair(head, seed, mat) {
-    const R = HEAD_R, style = pick(seed, 3, 11);
-    const capGeo = (k, cut) => smooth(`hair-cap:${k}:${cut}`, () => new THREE.SphereGeometry(R * k, 32, 20, 0, Math.PI * 2, 0, Math.PI * cut));
-    const blade = (x, y, z, rx, rz, len, w = .26) => { const b = part(head, smooth(`hair-blade:${len}:${w}`, () => new THREE.ConeGeometry(R * w, len, 5)), mat, x, y, z); b.rotation.set(rx, 0, rz); b.scale.z = .55; return b; };
-    const ball = (r, x, y, z) => part(head, smooth(`hair-ball:${r}`, () => new THREE.SphereGeometry(r, 24, 16)), mat, x, y, z);
-    if (style !== 6 && style !== 10) { const cap = part(head, capGeo(1.06, .58), mat, 0, R * .1, -R * .04); cap.scale.set(1.03, 1.02, 1.05); }
-    if (style === 0) for (let k = -2; k <= 2; k++) blade(k * R * .3, R * .48, R * .82, 2.45, k * .14, R * .5);                 // straight fringe
-    if (style === 1) { const back = part(head, smooth('hair-long', () => new THREE.CapsuleGeometry(R * .82, R * .7, 8, 18)), mat, 0, -R * .45, -R * .42); back.scale.set(1.05, 1, .55); } // long
-    if (style === 2) for (let k = 0; k < 7; k++) { const a = -1.2 + k * .4; blade(Math.sin(a) * R * .9, R * .78, -Math.cos(a) * R * .35, -.45 - Math.cos(a) * .35, -Math.sin(a) * .9, R * .62); } // spiky
-    if (style === 3) { for (let k = -2; k <= 2; k++) blade(k * R * .3, R * .48, R * .82, 2.45, k * .14, R * .45); const tail = part(head, smooth('hair-tail', () => new THREE.CapsuleGeometry(R * .28, R * .7, 6, 12)), mat, 0, -R * .2, -R * 1.02); tail.rotation.x = .5; } // ponytail
-    if (style === 4) { const bob = part(head, capGeo(1.1, .74), mat, 0, R * .02, -R * .05); bob.scale.set(1.04, 1.05, 1.04); } // bob
-    if (style === 5) { for (const side of [-1, 1]) blade(side * R * .72, R * .25, R * .55, 2.75, side * .4, R * .7); blade(0, R * 1.08, R * .1, -.35, 0, R * .45); } // side-swept + ahoge
-    if (style === 6) { const buzz = part(head, capGeo(1.015, .55), mat, 0, R * .05, 0); buzz.scale.set(1, 1, 1.02); } // buzz cut
-    if (style === 7) { for (const side of [-1, 1]) ball(R * .36, side * R * .72, R * .78, -R * .15); } // twin buns
-    if (style === 8) { const fro = ball(R * 1.28, 0, R * .32, -R * .12); fro.scale.set(1, .92, 1); } // afro
-    if (style === 9) { for (const side of [-1, 1]) blade(side * R * .45, R * .2, R * .8, 2.9, side * .55, R * .9, .32); } // middle-part curtains
-    if (style === 10) { const hat = part(head, capGeo(1.1, .5), material(0x3d5a80, { roughness: .8 }), 0, R * .16, 0); hat.scale.set(1, 1.05, 1); const rim = part(head, smooth('beanie-rim', () => new THREE.TorusGeometry(R * 1.02, R * .12, 10, 32)), material(0x3d5a80, { roughness: .8 }), 0, R * .3, 0); rim.rotation.x = Math.PI / 2; ball(R * .2, 0, R * 1.2, 0).material = material(0xf4f1ec); } // beanie
+    buildHair(head, pick(seed, 3, 11), mat, {radius: HEAD_R, part, smooth, material});
   }
   function drawFace(head, seed) {
     const R = HEAD_R, eyeStyle = pick(seed, 5, 5), mouth = pick(seed, 9, 4), extra = pick(seed, 13, 6);
@@ -185,7 +180,6 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     if (mouth === 1) { const m = part(head, smooth('mouth-smile', () => new THREE.TorusGeometry(.032, .008, 6, 14, Math.PI)), ink, 0, -.085, z - .01); m.rotation.z = Math.PI; }
     if (mouth === 2) part(head, smooth('mouth-o', () => new THREE.TorusGeometry(.016, .007, 6, 14)), ink, 0, -.09, z - .015);
     if (mouth === 3) part(head, smooth('mouth-flat', () => new THREE.BoxGeometry(.045, .008, .01)), ink, 0, -.088, z - .012);
-    if (extra === 0) for (const side of [-1, 1]) { const ring = part(head, smooth('glasses', () => new THREE.TorusGeometry(.05, .008, 8, 20)), ink, side * .09, -.01, z + .03); } // glasses
     if (extra === 1) for (const side of [-1, 1]) part(head, smooth('blush', () => new THREE.SphereGeometry(.03, 12, 8)), material(0xf3a6b4, { roughness: .6 }), side * .15, -.07, z - .04).scale.set(1.2, .6, .3);
     if (extra === 2) for (const side of [-1, 1]) for (const [dx, dy] of [[0, 0], [.025, .015], [.035, -.012]]) part(head, smooth('freckle', () => new THREE.SphereGeometry(.007, 6, 5)), material(0xa86a4c), side * (.13 + dx), -.05 + dy, z - .02);
   }
@@ -201,10 +195,15 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     const head = new THREE.Group(); head.position.set(0, .72 + HEAD_R * .9, 0); rig.add(head);
     const face = part(head, smooth('c-head', () => new THREE.SphereGeometry(HEAD_R, 40, 28)), skin, 0, 0, 0); face.scale.set(1, .96, .94); face.castShadow = true;
     drawFace(head, seed);
-    hair(head, seed, material(HAIR[pick(seed, 7, HAIR.length)], { roughness: .4 }));
+    const hairstyle = new THREE.Group(); head.add(hairstyle);
+    hair(hairstyle, seed, material(HAIR[pick(seed, 7, HAIR.length)], { roughness: .4 }));
+    if (pick(seed, 13, 6) === 0) {
+      openHairForGlasses(hairstyle, shape => geometries.add(shape));
+      head.add(createGlasses(hairstyle, material(0x18161c, {roughness: .25}), shape => geometries.add(shape)));
+    }
     const book = new THREE.Group(); book.position.set(0, .55, .26); book.rotation.x = -.6; rig.add(book);
     box(book, .2, .025, .15, material(0x8a2f3b), 0, 0, 0, false);
-    const value = { root, rig, torso, head, arms, legs, book, seed, activity: seed % 4, occupied: false };
+    const value = { root, rig, torso, head, hairstyle, arms, legs, book, seed, activity: seed % 4, occupied: false };
     root.userData.person = value;
     residents.push(value); return value;
   }
@@ -244,13 +243,15 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
       const occupancyMaterial = new THREE.MeshStandardMaterial({ color: 0xa7aca6, roughness: .55 }); materials.add(occupancyMaterial);
       const occupancy = cylinder(group, .075, .025, occupancyMaterial, .25, 1.65, -1.8, .075, false); occupancy.visible = false;
       // Bed, layered linen, book desk and reading chair.
-      box(group, 1.42, .27, 1.91, oak, -.55, .42, -.15);
-      box(group, 1.37, .19, 1.85, linen, -.55, .65, -.15);
-      box(group, 1.4, .05, .9, material(BLANKETS[seed % BLANKETS.length]), -.55, .77, .33);
-      box(group, 1.48, .45, .09, material(WING_COLORS[level]), -.55, .6, -1.13);
-      box(group, .37, .47, .4, walnut, .45, .51, -.9);
-      box(group, .67, .065, .55, oak, 1.02, .98, .4);
-      for (const x of [.77, 1.27]) box(group, .045, .68, .045, dark, x, .62, .4);
+      // Leave a body-width aisle from the doorway to the window. The small
+      // cabinet sits at the bed's foot, away from the entrance turning space.
+      box(group, 1.42, .27, 1.91, oak, -.65, .42, -.15);
+      box(group, 1.37, .19, 1.85, linen, -.65, .65, -.15);
+      box(group, 1.4, .05, .9, material(BLANKETS[seed % BLANKETS.length]), -.65, .77, .33);
+      box(group, 1.48, .45, .09, material(WING_COLORS[level]), -.65, .6, -1.13);
+      box(group, .37, .47, .4, walnut, -.93, .51, 1.2);
+      box(group, .55, .065, .55, oak, 1.05, .98, .4);
+      for (const x of [.85, 1.25]) box(group, .045, .68, .045, dark, x, .62, .4);
       box(group, .43, .1, .43, green, .94, .62, 1.08);
       box(group, .43, .45, .07, green, .94, .88, 1.28);
       for (const x of [.78, 1.1]) box(group, .035, .31, .035, dark, x, .42, 1.09);
@@ -261,8 +262,8 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     bakeArchitecture(floor);
   }
 
-  // Shared circulation stays open: each room doorway leads onto its wing
-  // corridor, then into the central spine and the reception lobby.
+  // The outer promenade joins the four open corridor ends to reception;
+  // the courtyard lounge is furniture, not a shortcut through other rooms.
   const shared = new THREE.Group(); shared.userData.illustrative = true; building.add(shared);
   const stone = material(0xd8d6c8), carpet = material(0xb7b7a2), terracotta = material(0xbc886c);
   box(shared, 7.4, .2, 7.4, chalk, 0, .1, 0);                           // compact courtyard
@@ -270,6 +271,12 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   box(shared, 5.2, .03, 4.6, carpet, 0, .235, 0);                         // lounge rug
   box(shared, 27, .2, 7.6, chalk, 0, .1, 16.8);                           // south front: reception + housekeeping
   box(shared, 26.4, .027, 7, stone, 0, .215, 16.8);
+  for (const side of [-1, 1]) {
+    box(shared, WALKWAY_WIDTH, .2, WALKWAY_EDGE * 2 + WALKWAY_WIDTH, chalk, side * WALKWAY_EDGE, .12, 0);
+    box(shared, WALKWAY_WIDTH, .027, WALKWAY_EDGE * 2 + WALKWAY_WIDTH, stone, side * WALKWAY_EDGE, .235, 0);
+    box(shared, WALKWAY_EDGE * 2 - WALKWAY_WIDTH, .2, WALKWAY_WIDTH, chalk, 0, .12, side * WALKWAY_EDGE);
+    box(shared, WALKWAY_EDGE * 2 - WALKWAY_WIDTH, .027, WALKWAY_WIDTH, stone, 0, .235, side * WALKWAY_EDGE);
+  }
 
   function sofa(parent, x, z, rotation = 0, mat = green) {
     const value = new THREE.Group(); value.position.set(x, FLOOR_Y, z); value.rotation.y = rotation; parent.add(value);
@@ -335,11 +342,8 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
 
   let selected = null, peopleVisible = true, currentRooms = [], animation, lastFrame = 0, down = null, cameraMode = 'overview';
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let playback = { timeMs: 0, sourceTimeMs: null, playing: true, speed: 1, historical: false, anchoredAt: performance.now() };
-  function illustrationTime(now) {
-    const elapsed = playback.playing && !reducedMotion ? Math.max(0, now - playback.anchoredAt) * Math.min(8, playback.speed) : 0;
-    return (playback.timeMs % DAY_MS + elapsed) / 1000;
-  }
+  const sceneClock = createSceneClock({reducedMotion});
+  let playback = sceneClock.state();
   function pose(person, time) {
     const { root, rig, head, arms, legs, book, seed, activity } = person;
     const phase = seed * 1.73, idle = Math.sin(time * .8 + phase), walk = Math.sin(time * 4 + phase);
@@ -347,19 +351,18 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     head.rotation.set(0, idle * .12, 0); book.visible = activity === 1;
     rig.scale.set(1, 1 + Math.sin(time * 1.6 + phase) * .018, 1); // breathing
     arms.forEach((a, k) => a.rotation.set(0, 0, k ? -.06 : .06)); legs.forEach(l => l.rotation.set(0, 0, 0));
+    const placement = residentPlacement(activity, time, seed);
+    root.position.fromArray(placement.position); root.rotation.y = placement.yaw;
     if (activity === 0) { // asleep on the bed
-      root.position.set(-.55, .98, -.45); rig.rotation.x = -Math.PI / 2; head.rotation.set(0, .2, 0);
+      rig.rotation.x = -Math.PI / 2; head.rotation.set(0, .2, 0);
     } else if (activity === 1) { // reading in the armchair
-      root.position.set(.94, .42, 1.05); root.rotation.y = Math.PI; head.rotation.x = .25;
+      head.rotation.x = .25;
       legs.forEach(l => l.rotation.x = -Math.PI / 2); arms.forEach(a => a.rotation.x = -.9);
     } else if (activity === 2) { // at the window, weight shifting
-      root.position.set(.3, FLOOR_Y, 1.22); rig.rotation.z = Math.sin(time * .5 + phase) * .02;
+      rig.rotation.z = Math.sin(time * .5 + phase) * .02;
       arms[1].rotation.x = -.4 + idle * .05;
-    } else { // walking a short loop
-      const route = Math.sin(time * .5 + phase);
-      root.position.set(.75 + Math.cos(time * .5 + phase) * .25, FLOOR_Y + Math.abs(walk) * .03, -.25 + route * .55);
-      root.rotation.y = Math.cos(time * .5 + phase) >= 0 ? 0 : Math.PI;
-      const speed = Math.min(1, Math.abs(Math.cos(time * .5 + phase)) * 1.3 + .25);
+    } else { // a short stroll along the clear aisle
+      const speed = placement.stride;
       legs.forEach((l, k) => l.rotation.x = walk * (k ? -.6 : .6) * speed); arms.forEach((a, k) => a.rotation.x = walk * (k ? .5 : -.5) * speed);
     }
   }
@@ -368,8 +371,9 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     for (const [id, value] of roomsById) {
       const room = states.get(id), occupied = room?.occupancy === 'occupied';
       value.figure.occupied = occupied;
-      value.figure.root.visible = peopleVisible && occupied;
-      value.figure.name = room?.guest_name || 'Guest'; value.figure.subtitle = `Room ${id.slice(1)}`;
+      value.figure.root.visible = peopleVisible && (occupied || guestJourneys.has(value.figure));
+      if (guestJourneys.get(value.figure)?.kind !== 'departure') value.figure.name = room?.guest_name || 'Guest';
+      value.figure.subtitle = `Room ${id.slice(1)}`;
 
       value.tile.material.color.setHex(PALETTE[room?.active_request_count ? 'attention' : room?.status] || PALETTE.unknown);
       value.tile.material.emissive.setHex(id === selected ? 0x4986b4 : 0);
@@ -406,7 +410,7 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     const wanted = new Map((list || []).map(item => [item.room, item]));
     for (const [room, bubble] of bubbles) {
       const next = wanted.get(room);
-      if (!next || next.intent !== bubble.intent || next.pending !== bubble.pending) { bubble.sprite.parent?.remove(bubble.sprite); bubble.sprite.material.map?.dispose(); bubble.sprite.material.dispose(); bubbles.delete(room); }
+      if (!next || next.intent !== bubble.intent || next.pending !== bubble.pending) { bubble.sprite.parent?.remove(bubble.sprite); textures.delete(bubble.sprite.material.map); bubble.sprite.material.map?.dispose(); bubble.sprite.material.dispose(); bubbles.delete(room); }
     }
     for (const [room, item] of wanted) {
       if (bubbles.has(room)) continue;
@@ -439,12 +443,13 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     fig.torso.material = top; fig.arms.forEach(a => { a.children[0].material = top; }); fig.legs.forEach(l => { l.children[0].material = pants; });
     if (role.includes('house') || role.includes('clean')) {
       const apron = part(fig.rig, smooth('apron', () => new THREE.CylinderGeometry(.205, .23, .3, 22, 1, true, -.9, 1.8)), material(0xffffff, { roughness: .7, side: THREE.DoubleSide }), 0, .45, 0); apron.scale.z = .92;
-      const band = part(fig.head, smooth('headband', () => new THREE.TorusGeometry(HEAD_R * 1.01, .022, 8, 32)), material(0xffffff), 0, HEAD_R * .45, 0); band.rotation.x = Math.PI / 2 - .25;
+      const band = part(fig.head, smooth('headband', () => new THREE.TorusGeometry(HEAD_R * 1.01, .022, 8, 32)), material(0xffffff), 0, HEADWEAR.headbandY, 0); band.rotation.x = Math.PI / 2 - .25;
       const towels = new THREE.Group(); towels.position.set(.2, .48, .2); fig.rig.add(towels);
       for (let k = 0; k < 3; k++) box(towels, .2, .045, .15, material(k % 2 ? 0xf4f1ec : 0xcfe0f5), 0, k * .05, 0, false);
     } else if (role.includes('maint') || role.includes('tech')) {
-      const helmet = part(fig.head, smooth('helmet', () => new THREE.SphereGeometry(HEAD_R * 1.12, 28, 16, 0, Math.PI * 2, 0, Math.PI * .5)), material(0xffd23f, { roughness: .35 }), 0, HEAD_R * .12, 0);
-      const brim = part(fig.head, smooth('helmet-brim', () => new THREE.CylinderGeometry(HEAD_R * 1.25, HEAD_R * 1.25, .03, 28)), material(0xffd23f, { roughness: .35 }), 0, HEAD_R * .12, .03);
+      fig.hairstyle.visible = false; // keep oversized styles from protruding through the helmet
+      const helmet = part(fig.head, smooth('helmet', () => new THREE.SphereGeometry(HEAD_R * 1.12, 28, 16, 0, Math.PI * 2, 0, Math.PI * .5)), material(0xffd23f, { roughness: .35 }), 0, HEADWEAR.helmetY, 0); helmet.scale.y = HEADWEAR.helmetScaleY;
+      const brim = part(fig.head, smooth('helmet-brim', () => new THREE.CylinderGeometry(HEAD_R * 1.25, HEAD_R * 1.25, .03, 28)), material(0xffd23f, { roughness: .35 }), 0, HEADWEAR.helmetY, .03);
       const kit = box(fig.arms[1], .2, .14, .1, material(0xc0392b, { roughness: .5 }), 0, -.33, 0, false);
       for (const side of [-1, 1]) part(fig.rig, smooth('strap', () => new THREE.BoxGeometry(.035, .32, .02)), material(0x34405a), side * .09, .55, .19);
     } else {
@@ -455,46 +460,47 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   }
   function staffAnchor(person, role) {
     const room = person.room_id && roomsById.get(person.room_id);
-    if (room) { const p = new THREE.Vector3(); room.group.getWorldPosition(p); return { kind: 'room', base: p, room }; }
-    if (role.includes('recep')) { const p = new THREE.Vector3(); zones.get('reception').getWorldPosition(p); return { kind: 'desk', base: p.add(new THREE.Vector3(0, FLOOR_Y, -.95)) }; }
-    if (role.includes('house') || role.includes('clean')) { const p = new THREE.Vector3(); zones.get('housekeeping').getWorldPosition(p); return { kind: 'linen', base: p.add(new THREE.Vector3(0, FLOOR_Y, .9)) }; }
-    return { kind: 'patrol', base: new THREE.Vector3(0, FLOOR_Y, 0) };
+    if (room) return { kind: 'room', frame: room.group, key: `room:${person.room_id}` };
+    if (role.includes('recep')) return { kind: 'desk', frame: zones.get('reception'), key: 'desk' };
+    if (role.includes('house') || role.includes('clean')) return { kind: 'linen', frame: zones.get('housekeeping'), key: 'linen' };
+    return { kind: 'patrol', key: role.includes('robot') ? 'patrol:robot' : 'patrol:human' };
   }
   function setStaff(people) {
     const list = (people || []).filter(p => !['guest', 'visitor'].includes(p.role));
     const keep = new Set(list.map(p => p.id));
-    for (const [id, s] of staff) if (!keep.has(id)) { staffGroup.remove(s.fig.root); staff.delete(id); }
+    const anchors = new Map(), teams = new Map();
+    for (const person of list) {
+      const anchor = staffAnchor(person, String(person.role || '').toLowerCase()); anchors.set(person.id, anchor);
+      if (!teams.has(anchor.key)) teams.set(anchor.key, []);
+      teams.get(anchor.key).push(person.id);
+    }
+    for (const members of teams.values()) members.sort((a, b) => String(a).localeCompare(String(b)));
+    for (const [id, s] of staff) if (!keep.has(id)) { if (hoveredPerson === s.fig) setPersonHover(null); staffGroup.remove(s.fig.root); staff.delete(id); }
     list.forEach((person, i) => {
       const role = String(person.role || '').toLowerCase();
       let s = staff.get(person.id);
       if (!s) { const fig = staffFigure(person, 50 + i * 7); fig.root.userData.person = fig; staffGroup.add(fig.root); s = { fig, phase: i * 1.9 }; staff.set(person.id, s); }
       s.fig.name = person.name || person.id; s.fig.subtitle = role.replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
-      s.anchor = staffAnchor(person, role); s.role = role;
+      s.anchor = anchors.get(person.id); s.role = role;
+      const team = teams.get(s.anchor.key); s.slot = team.indexOf(person.id); s.count = team.length;
     });
   }
   function staffPose(s, time) {
     const { fig, anchor, phase } = s, t = time + phase;
     const r = fig.root; r.rotation.set(0, 0, 0);
-    // Walk cycle scaled by real speed: legs move whenever the body moves, stand still at turns.
-    const stride = (speed) => { const w = Math.sin(t * 6.5); fig.arms.forEach((a, i) => a.rotation.set(w * (i ? .5 : -.5) * speed, 0, 0)); fig.legs.forEach((l, i) => l.rotation.set(w * (i ? -.65 : .65) * speed, 0, 0)); return Math.abs(w) * .035 * speed; };
-    const pace = (rate, span, x0, y0, z0, axis = 'x') => {
-      const p = Math.sin(t * rate), v = Math.cos(t * rate), speed = Math.min(1, Math.abs(v) * 1.4);
-      const bob = stride(speed);
-      if (axis === 'x') r.position.set(x0 + p * span, y0 + bob, z0); else r.position.set(x0, y0 + bob, z0 + p * span);
-      r.rotation.y = axis === 'x' ? (v >= 0 ? Math.PI / 2 : -Math.PI / 2) : (v >= 0 ? 0 : Math.PI);
-      if (speed < .15) fig.head.rotation.y = Math.sin(t * .8) * .4; else fig.head.rotation.y = 0;
-    };
-    if (fig.robot) { const a = t * .3; r.position.set(Math.cos(a) * 3, FLOOR_Y + .02 + Math.sin(t * 8) * .01, Math.sin(a) * 3); r.rotation.y = -a; r.rotation.z = Math.sin(t * 8) * .02; fig.light.material.emissiveIntensity = .6 + Math.abs(Math.sin(t * 3)) * .8; return; }
-    if (anchor.kind === 'desk') { // works at the desk, steps between the two screens now and then
-      const shift = Math.sin(t * .22), moving = Math.abs(Math.cos(t * .22)) > .55;
-      r.position.set(anchor.base.x + Math.sign(shift) * Math.min(1, Math.abs(shift) * 1.6) * .7, anchor.base.y, anchor.base.z);
-      if (moving) { r.position.y += stride(.8); r.rotation.y = Math.cos(t * .22) > 0 ? Math.PI / 2 : -Math.PI / 2; }
-      else { fig.legs.forEach(l => l.rotation.set(0, 0, 0)); fig.arms.forEach((a, i) => a.rotation.set(-.9 + Math.sin(t * 9 + i) * .08, 0, 0)); fig.head.rotation.y = Math.sin(t * .5) * .25; }
-      return;
+    let motion = staffPlacement(anchor.kind, time, phase, {robot: Boolean(fig.robot), slot: s.slot, count: s.count});
+    if (anchor.frame) {
+      anchor.frame.updateWorldMatrix(true, false);
+      motion = staffWorldPlacement(motion, anchor.frame.matrixWorld.elements);
     }
-    if (anchor.kind === 'linen') return pace(.35, 2.6, anchor.base.x, anchor.base.y, anchor.base.z);
-    if (anchor.kind === 'room') return pace(.5, .5, anchor.base.x, FLOOR_Y, anchor.base.z);
-    return pace(.2, 7, -4.6, FLOOR_Y, -8.2); // patrols the north wing corridor
+    r.position.fromArray(motion.position); r.rotation.y = motion.yaw;
+    if (fig.robot) { r.rotation.z = Math.sin(t * 8) * .02; fig.light.material.emissiveIntensity = .6 + Math.abs(Math.sin(t * 3)) * .8; return; }
+    fig.book.visible = false;
+    const w = Math.sin(t * 6.5);
+    fig.arms.forEach((a, i) => a.rotation.set(w * (i ? .5 : -.5) * motion.stride, 0, 0));
+    fig.legs.forEach((l, i) => l.rotation.set(w * (i ? -.65 : .65) * motion.stride, 0, 0));
+    fig.head.rotation.set(0, motion.stride < .15 ? Math.sin(t * .8) * .4 : 0, 0);
+    if (motion.working) fig.arms.forEach((a, i) => a.rotation.set(-.9 + Math.sin(t * 9 + i) * .08, 0, 0));
   }
   const pinCanvas = document.createElement('canvas'); pinCanvas.width = pinCanvas.height = 160;
   { const ctx = pinCanvas.getContext('2d');
@@ -504,7 +510,8 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     ctx.beginPath(); ctx.moveTo(62, 44); ctx.lineTo(98, 44); ctx.lineTo(93, 74); ctx.lineTo(108, 89); ctx.lineTo(108, 98); ctx.lineTo(52, 98); ctx.lineTo(52, 89); ctx.lineTo(67, 74); ctx.closePath(); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(80, 100); ctx.lineTo(80, 122); ctx.stroke(); }
   const pinTexture = new THREE.CanvasTexture(pinCanvas); pinTexture.colorSpace = THREE.SRGBColorSpace; textures.add(pinTexture);
-  const pinSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: pinTexture, depthTest: false, transparent: true }));
+  const pinMaterial = new THREE.SpriteMaterial({ map: pinTexture, depthTest: false, transparent: true }); materials.add(pinMaterial);
+  const pinSprite = new THREE.Sprite(pinMaterial);
   pinSprite.scale.set(.85, .85, 1); pinSprite.renderOrder = 25; pinSprite.visible = false; scene.add(pinSprite);
   function setPinned(id) {
     selected = id && roomsById.has(id) ? id : null; refresh();
@@ -518,7 +525,7 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     const rect = renderer.domElement.getBoundingClientRect(); if (!rect.width || !rect.height) return null;
     pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
-    const first = raycaster.intersectObject(building, true).find(hit => hit.object.visible && !hit.object.isSprite);
+    const first = raycaster.intersectObject(building, true).find(hit => visibleInScene(hit.object, scene) && !hit.object.isSprite);
     const id = first && roomAt(first.point);
     return id ? { object: roomsById.get(id).tile, point: first.point } : null;
   }
@@ -542,7 +549,8 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   }
   const tagCanvas = document.createElement('canvas'); tagCanvas.width = 512; tagCanvas.height = 112;
   const tagTexture = new THREE.CanvasTexture(tagCanvas); tagTexture.colorSpace = THREE.SRGBColorSpace; textures.add(tagTexture);
-  const nameTag = new THREE.Sprite(new THREE.SpriteMaterial({ map: tagTexture, depthTest: false, transparent: true })); nameTag.renderOrder = 30; nameTag.visible = false; scene.add(nameTag);
+  const tagMaterial = new THREE.SpriteMaterial({ map: tagTexture, depthTest: false, transparent: true }); materials.add(tagMaterial);
+  const nameTag = new THREE.Sprite(tagMaterial); nameTag.renderOrder = 30; nameTag.visible = false; scene.add(nameTag);
   function drawTag(name, sub) {
     const ctx = tagCanvas.getContext('2d'); ctx.clearRect(0, 0, 512, 112);
     ctx.font = '600 38px "Manrope Variable", system-ui, sans-serif'; const w1 = ctx.measureText(name).width;
@@ -555,9 +563,7 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   }
   let hoveredPerson = null;
   function personAt(event) {
-    const roots = [...residents.filter(r => r.root.visible).map(r => r.root), ...[...staff.values()].map(s => s.fig.root)];
-    const hit = raycaster.intersectObjects(roots, true)[0]; if (!hit) return null;
-    let o = hit.object; while (o && !o.userData.person) o = o.parent; return o?.userData.person || null;
+    return pickVisiblePerson(raycaster, building, staffGroup, scene);
   }
   function setPersonHover(fig) {
     if (fig === hoveredPerson) return;
@@ -585,7 +591,7 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     for (const z of [-D / 2, D / 2]) { const m = box(hoverBox, W + .06, .04, .06, hoverMaterial, 0, y, z, false); m.renderOrder = 15; }
   }
   for (const x of [-W / 2, W / 2]) for (const z of [-D / 2, D / 2]) { const m = box(hoverBox, .05, TOP - FLOOR_Y, .05, hoverMaterial, x, (TOP + FLOOR_Y) / 2, z, false); m.renderOrder = 15; }
-  const tint = new THREE.Mesh(new THREE.PlaneGeometry(W, D), hoverFill); tint.rotation.x = -Math.PI / 2; tint.position.y = FLOOR_Y + .02; hoverBox.add(tint);
+  const tint = new THREE.Mesh(geometry('hover-tint', () => new THREE.PlaneGeometry(W, D)), hoverFill); tint.rotation.x = -Math.PI / 2; tint.position.y = FLOOR_Y + .02; hoverBox.add(tint);
   let hovered = null;
   function setHover(id) {
     if (id === hovered) return; hovered = id;
@@ -601,44 +607,53 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   renderer.domElement.addEventListener('pointermove', pointerMove);
   renderer.domElement.addEventListener('pointerleave', pointerLeave);
   renderer.domElement.addEventListener('pointercancel', pointerCancel);
-  let incidentCamera = null, lastIncidentAt = -Infinity;
+  let incidentCamera = null, lastIncidentAt = -Infinity, detailView = null;
   const overviewTarget = new THREE.Vector3(0, .75, 3), overviewDirection = new THREE.Vector3(.55, 2.1, 1.25).normalize();
+  function cameraRange(distance) {
+    controls.maxDistance = Math.max(170, distance * 1.2);
+    camera.far = Math.max(320, distance + 90);
+    scene.fog.near = Math.max(110, distance + 35);
+    scene.fog.far = Math.max(220, distance + 160);
+    camera.updateProjectionMatrix();
+  }
+  function detailCorners(group) {
+    const [min, max] = group.userData.room ? [[-1.61, 0, -1.81], [1.61, 3.6, 1.81]]
+      : group.userData.zone === 'housekeeping' ? [[-4.2, 0, -2.9], [4.2, 2.8, 2.9]]
+      : [[-2.8, 0, -1.8], [2.8, 2.8, 1.8]];
+    return boxCorners(min, max).map(point => group.localToWorld(point));
+  }
   function overview() {
-    incidentCamera = null;
+    incidentCamera = null; detailView = null;
     cameraMode = 'overview';
     zoneLabels.forEach(value => { value.visible = true; });
     // Fit the actual one-level property in both axes. A fixed camera distance
     // clips wings on narrow displays and wastes space on the wide dashboard.
-    const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), overviewDirection).normalize();
-    const up = new THREE.Vector3().crossVectors(overviewDirection, right).normalize();
-    const tanY = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), tanX = tanY * camera.aspect;
-    let distance = 0;
-    for (const x of [-14, 14]) for (const y of [-.35, 3]) for (const z of [-14, 21]) {
-      const delta = new THREE.Vector3(x, y, z).sub(overviewTarget);
-      distance = Math.max(distance, delta.dot(overviewDirection) + Math.abs(delta.dot(right)) / tanX,
-        delta.dot(overviewDirection) + Math.abs(delta.dot(up)) / tanY);
-    }
-    distance *= .9;
-    controls.maxDistance = Math.max(170, distance * 1.2); camera.far = Math.max(320, distance + 90); camera.updateProjectionMatrix();
-    controls.target.copy(overviewTarget); camera.position.copy(overviewTarget).addScaledVector(overviewDirection, distance); controls.update();
+    const distance = fitCameraDistance(boxCorners([-14.35, -.4, -14.45], [14.35, 3.6, 24.4]),
+      overviewTarget, overviewDirection, camera.fov, camera.aspect);
+    cameraRange(distance);
+    placeCamera(controls, camera, overviewTarget.clone().addScaledVector(overviewDirection, distance), overviewTarget);
   }
   function focus(group, distance) {
     incidentCamera = null;
     if (!group) return false;
     cameraMode = 'detail';
+    detailView = {group, minimum: distance};
     zoneLabels.forEach(value => { value.visible = false; });
     const direction = camera.position.clone().sub(controls.target).normalize();
-    group.getWorldPosition(controls.target); controls.target.y = .85;
-    camera.position.copy(controls.target).addScaledVector(direction, distance); controls.update(); return true;
+    const target = group.getWorldPosition(new THREE.Vector3()); target.y = .85;
+    distance = fitCameraDistance(detailCorners(group), target, direction, camera.fov, camera.aspect, distance);
+    cameraRange(distance);
+    placeCamera(controls, camera, target.clone().addScaledVector(direction, distance), target); return true;
   }
   const incidentSeen = new Set();
-  const arrivals = new Map();
-  const manualView = () => { incidentCamera = null; cameraMode = 'manual'; zoneLabels.forEach(value => { value.visible = false; }); };
+  const guestJourneys = new Map();
+  const manualView = () => { incidentCamera = null; detailView = null; cameraMode = 'manual'; zoneLabels.forEach(value => { value.visible = false; }); };
   controls.addEventListener('start', manualView);
   function resize() {
     const w = container.clientWidth, h = container.clientHeight; if (!w || !h) return;
     renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
     if (cameraMode === 'overview') overview();
+    else if (cameraMode === 'detail' && detailView) focus(detailView.group, detailView.minimum);
   }
   const observer = new ResizeObserver(resize); observer.observe(container); resize();
   function showIncident(decisions) {
@@ -652,33 +667,35 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
       if (!roomId || !['critical', 'high'].includes(d.priority) || incidentCamera || cameraMode !== 'overview' || performance.now() - lastIncidentAt < 45000) continue;
       const target = new THREE.Vector3(); roomsById.get(roomId).group.getWorldPosition(target); target.y = .85;
       const direction = camera.position.clone().sub(controls.target).normalize();
-      incidentCamera = {started: performance.now(), from: camera.position.clone(), targetFrom: controls.target.clone(), target, position: target.clone().addScaledVector(direction, 14)};
+      const distance = fitCameraDistance(detailCorners(roomsById.get(roomId).group), target, direction, camera.fov, camera.aspect, 14);
+      incidentCamera = {started: performance.now(), from: camera.position.clone(), targetFrom: controls.target.clone(), target, position: target.clone().addScaledVector(direction, distance)};
       lastIncidentAt = performance.now();
     }
   }
   function draw(now) {
     animation = requestAnimationFrame(draw);
     if (document.hidden || now - lastFrame < 26) return;
-    lastFrame = now; const time = illustrationTime(now);
+    lastFrame = now; const visualTime = sceneClock.timeMs(now), time = visualTime / 1000;
     for (const person of residents) if (person.root.visible && person.root.parent.parent.visible) {
-      const arrival = arrivals.get(person);
-      if (!arrival) {pose(person, time); continue;}
-      // Position follows the authoritative replay clock, including large jumps.
-      const {moving, fraction, elapsed} = arrivalProgress(arrival.startedAt, playback.sourceTimeMs, arrival.length);
-      let remaining = fraction * arrival.length, index = 0;
-      while (index < arrival.points.length - 2 && remaining > arrival.points[index].distanceTo(arrival.points[index + 1])) {
-        remaining -= arrival.points[index].distanceTo(arrival.points[index + 1]); index++;
-      }
-      const from = arrival.points[index], to = arrival.points[index + 1];
-      const leg = from.distanceTo(to);
-      const walkActivity = person.activity; person.activity = 3; pose(person, moving ? elapsed / 1000 : 0); person.activity = walkActivity;
-      person.root.position.lerpVectors(from, to, leg ? Math.min(1, remaining / leg) : 1);
-      person.root.position.y = FLOOR_Y;
-      person.root.rotation.set(0, moving ? Math.atan2(to.x - from.x, to.z - from.z) : Math.PI, 0);
-      person.rig.rotation.set(0, 0, 0); person.rig.position.set(0, 0, 0);
+      const journey = guestJourneys.get(person);
+      if (!journey) {pose(person, time); continue;}
+      // Start when an occupancy change is displayed, not at an older source
+      // timestamp. The bounded visual clock keeps fast replays readable.
+      const motion = sampleGuestJourney(journey, visualTime), stride = motion.moving ? 1 : 0;
+      const wave = Math.sin(time * 6.5);
+      person.root.position.set(motion.position[0], FLOOR_Y + Math.abs(wave) * .025 * stride, motion.position[1]);
+      person.root.rotation.set(0, motion.yaw, 0); person.root.scale.setScalar(1);
+      person.rig.rotation.set(0, 0, 0); person.rig.position.set(0, 0, 0); person.rig.scale.set(1, 1, 1);
+      person.head.rotation.set(motion.phase === 'reception' ? Math.sin(time * 3) * .04 : 0, 0, 0);
+      person.arms.forEach((limb, index) => limb.rotation.set(motion.phase === 'reception'
+        ? -.4 + Math.sin(time * 3 + index) * .07 : wave * (index ? .5 : -.5) * stride, 0, 0));
+      person.legs.forEach((limb, index) => limb.rotation.set(wave * (index ? -.6 : .6) * stride, 0, 0));
       person.book.visible = false;
-      if (!moving) {person.arms.forEach(l=>l.rotation.set(0,0,0));person.legs.forEach(l=>l.rotation.set(0,0,0));}
-      if (fraction >= 1) {person.activity = 2; arrivals.delete(person);}
+      if (motion.finished) {
+        guestJourneys.delete(person);
+        if (journey.kind === 'arrival') person.activity = 2;
+        person.root.visible = peopleVisible && person.occupied;
+      }
 
     }
     if (incidentCamera) {
@@ -695,6 +712,7 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     for (const s of staff.values()) staffPose(s, time);
     if (pinSprite.visible) { const age = Math.min(1, (now - (pinSprite.userData.born || 0)) / 380); const pop = age < 1 ? 1 + 2.7 * Math.pow(age - 1, 3) + 1.7 * Math.pow(age - 1, 2) : 1; const host = roomsById.get(selected); if (host) { host.group.getWorldPosition(pinSprite.position); } pinSprite.position.y = 1.75 + Math.sin(now / 420) * .06; pinSprite.scale.set(.85 * pop, .85 * pop, 1); }
     if (hoverBox.visible) hoverMaterial.opacity = .65 + Math.sin(now / 260) * .2;
+    if (hoveredPerson && !visibleInScene(hoveredPerson.root, scene)) setPersonHover(null);
     if (hoveredPerson && nameTag.visible) { hoveredPerson.head.getWorldPosition(nameTag.position); nameTag.position.y += .62; }
     for (const bubble of bubbles.values()) { const t = now / 1000 + bubble.phase; bubble.sprite.position.y = 2.6 + Math.sin(t * 2.2) * .1; const age = Math.min(1, (now - bubble.born) / 450), pop = age < 1 ? 1 + 2.7 * Math.pow(age - 1, 3) + 1.7 * Math.pow(age - 1, 2) : 1; const k = pop * (1 + Math.sin(t * 3) * .03); bubble.sprite.scale.set(1.9 * k, 1.75 * k, 1); }
     selectionMaterial.opacity = playback.historical && !playback.playing || reducedMotion ? .9 : .8 + Math.sin(time * 1.7) * .12;
@@ -702,33 +720,36 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
   }
   refresh(); animation = requestAnimationFrame(draw);
   return {
-    update(rooms, id, {timeMs = playback.sourceTimeMs} = {}) {
+    update(rooms, id) {
       const previous = new Map(currentRooms.map(r => [r.id, r]));
       const next = Array.isArray(rooms) ? rooms : [];
       for (const r of next) {
         const host = roomsById.get(r.id);
         if (!host) continue;
-        if (r.occupancy !== 'occupied') arrivals.delete(host.figure);
-        else if (!reducedMotion && playback.historical && playback.playing && previous.get(r.id)?.occupancy === 'vacant') {
-          const receptionWorld = new THREE.Vector3(); zones.get('reception').getWorldPosition(receptionWorld);
-          receptionWorld.add(new THREE.Vector3(0, FLOOR_Y, 1.8));
+        const journey = guestJourneys.get(host.figure);
+        if (journey && !journeyApplies(journey, r)) guestJourneys.delete(host.figure);
+        const kind = observedGuestTransition(previous.get(r.id), r);
+        if (!reducedMotion && playback.historical && playback.playing && !playback.ended && kind) {
           const corridor = host.group.parent;
-          const roomDoor = host.group.localToWorld(new THREE.Vector3(1.05, FLOOR_Y, -1.7));
+          const roomPoints = ROOM_ARRIVAL_POINTS.map(([x, z]) => host.group.localToWorld(new THREE.Vector3(x, FLOOR_Y, z)));
+          const roomDoor = roomPoints[0];
           const wingDoor = corridor.worldToLocal(roomDoor.clone());
-          const pointsWorld = [receptionWorld,
-            new THREE.Vector3(-6, FLOOR_Y, 13.3), new THREE.Vector3(0, FLOOR_Y, 13.3),
-            new THREE.Vector3(0, FLOOR_Y, 0),
-            corridor.localToWorld(new THREE.Vector3(0, FLOOR_Y, 0)),
-            corridor.localToWorld(new THREE.Vector3(wingDoor.x, FLOOR_Y, 0)), roomDoor,
-            host.group.localToWorld(new THREE.Vector3(1.05, FLOOR_Y, -.7)),
-            host.group.localToWorld(new THREE.Vector3(.3, FLOOR_Y, .2)),
-            host.group.localToWorld(new THREE.Vector3(.3, FLOOR_Y, 1.22))];
-          const points = pointsWorld.map(point=>host.figure.root.parent.worldToLocal(point.clone()));
-          let length=0; for(let i=1;i<points.length;i++)length+=points[i-1].distanceTo(points[i]);
-          arrivals.set(host.figure, {points, length, startedAt: Number.isFinite(timeMs) ? timeMs : playback.sourceTimeMs});
+          const corridorDoor = corridor.localToWorld(new THREE.Vector3(wingDoor.x, FLOOR_Y, 0));
+          const route = guestJourneyRoute(kind, guestArrivalRoute(host.floor - 1,
+            [corridorDoor.x, corridorDoor.z], roomPoints.map(p => [p.x, p.z])));
+          const points = route.points.map(([x, z]) => host.figure.root.parent.worldToLocal(new THREE.Vector3(x, FLOOR_Y, z)))
+            .map(point => [point.x, point.z]);
+          const desk = zones.get('reception').getWorldPosition(new THREE.Vector3());
+          host.figure.root.parent.worldToLocal(desk);
+          const waitYaw = arrivalWaitingYaw(points[route.receptionIndex], [desk.x, desk.z]);
+          guestJourneys.set(host.figure, createGuestJourney({kind, points, receptionIndex: route.receptionIndex,
+            waitYaw, startedAt: sceneClock.timeMs(), bookingId: r.current_booking_id}));
         }
       }
+      const roomIds = new Set(next.map(room => room.id));
+      for (const [id, host] of roomsById) if (!roomIds.has(id)) guestJourneys.delete(host.figure);
       currentRooms = next; if (id) selected = id; refresh();
+      if (hoveredPerson && !visibleInScene(hoveredPerson.root, scene)) setPersonHover(null);
     },
     showIncident,
     setBubbles,
@@ -736,19 +757,16 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     setPinned,
     hover(id) { const quiet = onHover; onHover = () => {}; setHover(id); onHover = quiet; },
     // timeMs anchors a deterministic pose on a seek/restart, not every clock
-    // update. Normal accelerated replay advances a separate 8x-bounded visual
-    // clock; resident motion is never claimed to be a measured source stream.
-    setPlayback({ timeMs, playing = true, speed = 1, historical = false, reason } = {}) {
-      const now = performance.now(), current = illustrationTime(now) * 1000;
-      const sourceTime = Number.isFinite(timeMs) ? timeMs : playback.sourceTimeMs;
-      const reset = historical !== playback.historical || ['seek', 'restart', 'step', 'load'].includes(reason)
-        || (!playback.playing && sourceTime !== playback.sourceTimeMs);
-      if (reset) {arrivals.clear(); if (incidentCamera) {camera.position.copy(incidentCamera.from); controls.target.copy(incidentCamera.targetFrom); incidentCamera = null;} incidentSeen.clear();}
-      playback = { timeMs: reset && sourceTime !== null ? sourceTime : current,
-        sourceTimeMs: sourceTime, playing: Boolean(playing),
-        speed: Number.isFinite(speed) ? Math.max(0, speed) : 1, historical: Boolean(historical), anchoredAt: now };
+    // update. Normal accelerated replay advances a logarithmically scaled,
+    // 8x-bounded visual clock, including the illustrative guest journeys.
+    // Manual pause freezes these journeys. End-of-source settles them to the
+    // final recorded occupancy instead of leaving a figure waiting forever.
+    setPlayback({ timeMs, playing = true, speed = 1, historical = false, reason, ended = false } = {}) {
+      const {reset, state} = sceneClock.update({timeMs, playing, speed, historical, reason});
+      if (reset || ended) {guestJourneys.clear(); refresh(); if (incidentCamera) {camera.position.copy(incidentCamera.from); controls.target.copy(incidentCamera.targetFrom); incidentCamera = null;} incidentSeen.clear();}
+      playback = {...state, ended: Boolean(ended)};
     },
-    showPeople(value) { peopleVisible = Boolean(value); residents.forEach(person => { person.root.visible = peopleVisible && person.occupied; }); },
+    showPeople(value) { peopleVisible = Boolean(value); residents.forEach(person => { person.root.visible = peopleVisible && (person.occupied || guestJourneys.has(person)); }); if (!peopleVisible) setPersonHover(null); },
     select(id) { selected = id; refresh(); },
     focusRoom(id) { return focus(roomsById.get(id)?.group, 10); },
     focusZone(id) { return focus(zones.get(id), id === 'housekeeping' ? 17 : 16); },
@@ -759,9 +777,13 @@ export function createHotelScene(container, onSelect, onHover = () => {}, onUnpi
     destroy() {
       cancelAnimationFrame(animation); observer.disconnect(); controls.removeEventListener('start', manualView); controls.dispose();
       renderer.domElement.removeEventListener('pointerdown', pointerDown); renderer.domElement.removeEventListener('pointerup', pointerUp);
+      renderer.domElement.removeEventListener('pointerleave', pointerLeave);
       renderer.domElement.removeEventListener('pointermove', pointerMove); renderer.domElement.removeEventListener('pointercancel', pointerCancel);
+      setPersonHover(null); setBubbles([]); guestJourneys.clear(); staff.clear();
+      sun.shadow.dispose(); scene.environment = null; environmentTarget.dispose();
       geometries.forEach(value => value.dispose()); materials.forEach(value => value.dispose()); textures.forEach(value => value.dispose());
-      renderer.dispose(); renderer.domElement.remove();
+      geometries.clear(); materials.clear(); textures.clear(); geometryCache.clear(); materialCache.clear();
+      renderer.dispose(); renderer.domElement.remove(); scene.clear();
     }
   };
 }

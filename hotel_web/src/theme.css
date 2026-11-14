@@ -234,8 +234,8 @@ body.side-collapsed .side-foot { justify-content: center; padding: 6px; }
 .timeline-card .playback-progress { display: flex; justify-content: space-between; min-width: 0; margin: 4px 0 0; font-size: 11.5px; font-weight: 300; color: var(--muted); }
 .timeline-card .playback-panel > .playback-actions { display: grid; grid-template-columns: 1fr 38px; grid-template-areas: "play restart" "speed speed" "ds ds"; gap: 8px; }
 .timeline-card #playback-toggle { grid-area: play; height: 38px; justify-content: center; border-radius: 19px; font-size: 13.5px; }
-.timeline-card #playback-restart { grid-area: restart; width: 38px; height: 38px; padding: 0; justify-content: center; border-radius: 50%; font-size: 0; }
-.timeline-card #playback-restart::before { content: '↺'; font-size: 17px; }
+.timeline-card #playback-restart { grid-area: restart; width: 38px; height: 38px; display: grid; place-items: center; padding: 0; gap: 0; border-radius: 50%; font-size: 0; line-height: 0; }
+.timeline-card #playback-restart .icon { display: block; width: 18px; height: 18px; margin: 0; }
 .timeline-card #playback-speed { grid-area: speed; }
 .timeline-card #dataset-select { grid-area: ds; }
 .timeline-card .playback-panel select { width: 100%; height: 34px; padding: 0 12px; border: 0; border-radius: 17px; background: var(--pill); color: var(--ink); font-size: 12.5px; font-weight: 300; }
@@ -270,7 +270,8 @@ body.side-collapsed .timeline-card { display: none; }
 .scene-room .guest-compose > summary::-webkit-details-marker { display: none; }
 .scene-room .guest-compose[open] > summary { background: var(--active); }
 .scene-room .guest-compose .composer { margin-top: 8px; padding: 8px; border-radius: 14px; background: var(--raised); box-shadow: 0 0 0 1px var(--line); }
-.scene-room .guest-compose .compose-context label[for="room-select"], .scene-room .guest-compose #room-select { display: none; }
+.scene-room .guest-compose .compose-context { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.scene-room #compose-readonly p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
 .scene-room .guest-compose textarea { width: 100%; min-height: 64px; border: 0; background: none; resize: none; font-size: 13px; font-weight: 300; }
 .scene-room .guest-compose .quick-scenarios { margin-top: 6px; }
 .scene-room .guest-compose .quick-scenarios button { height: 28px; font-size: 12px; }
@@ -580,8 +581,8 @@ body.side-collapsed .side-profile { flex-direction: column; gap: 8px; padding: 8
 .frame { grid-template-columns: 304px minmax(0, 1fr); gap: 28px; padding-left: 18px; }
 body.side-collapsed .frame { grid-template-columns: 64px minmax(0, 1fr); }
 /* occupancy meter in the header */
-.occ-meter { display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 16px; border-radius: 999px; background: var(--raised); box-shadow: 0 0 0 1px var(--line); cursor: pointer; }
-.occ-meter > div { display: flex; align-items: baseline; gap: 8px; }
+.occ-meter { display: flex; align-items: center; gap: 14px; height: 40px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--raised); box-shadow: 0 0 0 1px var(--line); cursor: pointer; text-align: left; }
+.occ-meter > .occ-copy { display: flex; align-items: baseline; gap: 8px; }
 .occ-meter span { font-size: 12.5px; font-weight: 300; color: var(--muted); }
 .occ-meter strong { font-size: 15px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .occ-meter i { position: relative; width: 84px; height: 6px; border-radius: 999px; background: var(--pill); overflow: hidden; }
@@ -670,3 +671,26 @@ body.replay-view .req-table tbody tr { animation: none !important; }
 #journal-panel .journal-body { padding: 4px 18px 16px 36px; color: var(--ink); line-height: 1.7; border-top: 1px solid var(--line); background: var(--raised); }
 #journal-panel .journal-evidence { color: var(--muted); }
 #journal-panel .journal-controls button { background: var(--raised); border-color: var(--line); color: var(--ink); }
+
+/* Keep the mobile frame after the desktop sizing refinements above. */
+@media (max-width: 1000px) {
+  .frame, body.side-collapsed .frame { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; }
+  .sidebar { position: static; top: auto; height: auto; min-height: 0; overflow: visible; }
+  .head-left, .head-left > div { min-width: 0; }
+  .head-title { flex-wrap: wrap; gap: 8px; }
+  .head-right { flex-wrap: wrap; gap: 10px; max-width: 100%; }
+}
+@media (max-width: 650px) {
+  .camera-controls { flex-wrap: wrap; }
+  .camera-controls button { flex: 1 1 auto; padding-inline: 10px; }
+}
+@media (max-width: 520px) {
+  .workspace { grid-template-columns: minmax(0, 1fr) !important; }
+  .workspace > *, .property-heading, .scene-stage, .manager-column .phone-wrap { min-width: 0; }
+  .manager-column .phone-wrap .phone { width: min(332px, 100%) !important; min-width: 0; }
+  .scene-stage { display: flex; flex-direction: column; }
+  .scene-metrics { position: static; order: -1; margin: 12px; }
+  .hotel-scene { height: clamp(240px, 82vw, 360px) !important; }
+  .scene-room { margin: 14px 10px 10px; min-width: 0; }
+  .scene-room .room-detail { grid-template-columns: 59px minmax(0, 1fr); }
+}
